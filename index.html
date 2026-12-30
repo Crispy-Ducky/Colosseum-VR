@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gorilla Colosseum</title>
+<style>body{margin:0;overflow:hidden;font-family:sans-serif}#info{position:fixed;top:8px;left:8px;right:8px;padding:8px;background:#2b1d14;color:#ffe8b0;text-align:center}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="info">Open on your Quest, tap Enter VR, then push off the floor with your hands. Right stick turns.</div>
+<script type="module">
+import * as THREE from 'three';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+
+const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x8fd3ff);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.05,100);
+camera.position.set(0,1.6,0);
+const rig=new THREE.Group();
+rig.position.set(0,0,11);
+rig.add(camera);
+scene.add(rig,new THREE.HemisphereLight(0xffffff,0x886644,2.2));
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+document.body.append(renderer.domElement,VRButton.createButton(renderer));
+
+const mat=c=>new THREE.MeshLambertMaterial({color:c});
+function add(geo,color,x,y,z){const m=new THREE.Mesh(geo,mat(color));m.position.set(x,y,z);scene.add(m);return m}
+const boxes=[];
+function block(x,y,z,w,h,d,color){
+  add(new THREE.BoxGeometry(w,h,d),color,x,y,z);
+  boxes.push(new THREE.Box3(V(x-w/2,y-h/2,z-d/2),V(x+w/2,y+h/2,z+d/2)));
+}
+
+// Colosseum
+const R=14;
+add(new THREE.CircleGeometry(R,48),0xd9b877,0,0,0).rotation.x=-Math.PI/2;
+for(let i=0;i<48;i++){
+  const a=i/48*Math.PI*2;
+  const p=add(new THREE.BoxGeometry(1.9,i%2?5:6,1),i%2?0xb08d63:0xc4a176,Math.sin(a)*(R+.5),i%2?2.5:3,Math.cos(a)*(R+.5));
+  p.rotation.y=a;
+}
+// Your cage, with an open gate facing the arena
+block(-2,1.5,11,.2,3,4,0x5a4632);
+block(2,1.5,11,.2,3,4,0x5a4632);
+block(0,1.5,13,4,3,.2,0x5a4632);
+block(0,3.1,11,4.2,.2,4.2,0x3d2f22);
+for(const x of [-1.8,-1.5,-1.2,-.9,.9,1.2,1.5,1.8]) block(x,1.5,9,.08,3,.08,0x333940);
+block(-1.4,.45,12.4,.9,.9,.6,0x4a4a52);   // forge
+add(new THREE.BoxGeometry(.6,.1,.3),0xff7a1a,-1.4,.95,12.4);
+// Things to climb
+block(0,.6,0,4,1.2,4,0xa98760);
+block(0,1.8,0,2,1.2,2,0x97764f);
+for(const [x,z,h] of [[-7,3,2],[7,3,3],[-6,-6,4],[6,-6,2.5]]) block(x,h/2,z,1.8,h,1.8,0x8d6b48);
+
+// Gorilla movement
+const hands=[0,1].map(i=>{
+  const grip=renderer.xr.getControllerGrip(i);
+  rig.add(grip);
+  const mesh=add(new THREE.SphereGeometry(.11,16,12),0x4a3428,0,-5,0);
+  return {grip,mesh,anchor:null};
+});
+const RAD=.11,vel=V();
+
+// Push a sphere out of the floor, blocks and wall
+function solve(p,r){
+  const out=p.clone();
+  let hit=false;
+  if(out.y<r){out.y=r;hit=true}
+  for(const b of boxes){
+    const e=b.clone().expandByScalar(r);
+    if(!e.containsPoint(out))continue;
+    let best=1e9,axis,val;
+    for(const k of ['x','y','z'])for(const side of [e.min[k],e.max[k]]){
+      const d=Math.abs(out[k]-side);
+      if(d<best){best=d;axis=k;val=side}
+    }
+    out[axis]=val;hit=true;
+  }
+  const flat=Math.hypot(out.x,out.z);
+  if(flat>R-r){out.x*=(R-r)/flat;out.z*=(R-r)/flat;hit=true}
+  return {out,hit};
+}
+
+const clock=new THREE.Clock();
+let turned=false;
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),1/30);
+  if(renderer.xr.isPresenting){
+    const head=camera.position.clone().applyQuaternion(rig.quaternion).add(rig.position);
+
+    // Snap turn around your head
+    let stick=0;
+    for(const s of renderer.xr.getSession().inputSources)
+      if(s.handedness==='right'&&s.gamepad) stick=s.gamepad.axes[2]||0;
+    if(Math.abs(stick)>.7&&!turned){
+      const a=-Math.sign(stick)*Math.PI/4;
+      rig.position.sub(head).applyAxisAngle(V(0,1,0),a).add(head);
+      rig.rotation.y+=a;
+      hands.forEach(h=>h.anchor=null);
+      turned=true;
+    }
+    if(Math.abs(stick)<.3)turned=false;
+
+    const move=V();
+    let stuck=0;
+    for(const h of hands){
+      // Longer arms, so you can reach the floor
+      const local=h.grip.position.clone().sub(camera.position).multiplyScalar(1.5).add(camera.position);
+      const target=local.applyQuaternion(rig.quaternion).add(rig.position);
+      const touch=solve(target,RAD+.02).hit;
+      if(touch){
+        if(!h.anchor)h.anchor=solve(target,RAD).out;
+        move.add(h.anchor.clone().sub(target));
+        stuck++;
+      }else h.anchor=null;
+      h.mesh.position.copy(h.anchor||target);
+    }
+    if(stuck){
+      move.divideScalar(stuck).clampLength(0,.25);
+      rig.position.add(move);
+      vel.lerp(move.divideScalar(dt),.4).clampLength(0,7);
+    }else{
+      vel.y-=9.8*dt;
+      rig.position.addScaledVector(vel,dt);
+    }
+    // Keep your body out of walls and blocks
+    const body=camera.position.clone().applyQuaternion(rig.quaternion).add(rig.position);
+    body.y-=.5;
+    const fix=solve(body,.25);
+    if(fix.hit){
+      const d=fix.out.sub(body);
+      rig.position.add(d);
+      if(d.y>0&&vel.y<0)vel.y=0;
+    }
+    if(rig.position.y<0){
+      rig.position.y=0;
+      if(vel.y<0)vel.y=0;
+      if(!stuck){vel.x*=.85;vel.z*=.85}
+    }
+  }
+  renderer.render(scene,camera);
+});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script>
+</body>
+</html>
